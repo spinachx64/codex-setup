@@ -76,6 +76,18 @@ config.toml.bak.20260819123045123.a1b2c3d4
 
 macOS 的备份文件名格式略有不同，但同样以 `config.toml.bak.` 开头。首次创建配置文件时没有旧内容，因此不会生成备份。
 
+
+## 切换模型（已配置服务商后）
+
+- Windows：双击 `codex-model.bat`。
+- macOS：双击 `codex-model.command`，或在仓库目录运行 `bash codex-model.command`；也可以运行 `perl codex-model.pl`。
+
+工具读取当前 `CODEX_HOME`（默认 `~/.codex`）下的 `config.toml`，使用当前自定义服务商的 `base_url` 和 `experimental_bearer_token` 实时查询 `GET <base_url>/models`（例如 `GET https://api.example.com/v1/models`）。无需额外输入密钥，不创建模型目录或定时任务。
+
+输入模型 ID，精确匹配则进入确认；否则按包含关系和编辑距离推荐最多 8 个模型，可输入序号选择或重新输入。输入 `?` 查看全部模型，直接回车取消。确认后先备份，再仅替换顶层 `model` 的值，保留其他配置。请完全退出并重启 App，建议新建会话验证。
+
+接口失败、列表为空、配置无法安全读取或用户取消时不修改配置。仅支持本仓库配置工具生成的自定义服务商格式（单行 TOML 字符串），不支持复杂跨行 TOML 或其他凭据方式。服务商列出的模型不一定兼容 Responses API，实际可用性仍由服务商决定。macOS 依赖系统 Perl（含 JSON::PP）和 curl。
+
 ## 恢复备份
 
 1. 完全退出 ChatGPT / Codex app。
