@@ -7,7 +7,7 @@ use open ':std', ':encoding(UTF-8)';
 use JSON::PP;
 use Encode qw(decode encode FB_CROAK);
 use File::Temp qw(tempfile);
-use File::Copy qw(copy);
+
 use IPC::Open2;
 use POSIX qw(strftime);
 
@@ -22,6 +22,36 @@ sub read_bytes {
     my $bytes = <$fh>;
     close $fh;
     return defined($bytes) ? $bytes : '';
+}
+# Mask array values without moving character offsets used by substr.
+sub mask_arrays {
+    my ($text) = @_;
+    my $depth = 0;
+    my @lines = split /(?<=\n)/, $text;
+    for my $line (@lines) {
+        my $start = 0;
+        unless ($depth) {
+            next unless $line =~ /^[ \t]*(?:[\w.\- \t]|"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*')+=[ \t]*(?=\[)/;
+            $start = $+[0];
+        }
+        pos($line) = $start;
+        while (pos($line) < length($line)) {
+            last if $line =~ /\G#/gc;
+            next if $line =~ /\G(?:"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*')/gc;
+            $line =~ /\G([^"'])/gcs or fail('数组中的字符串无法安全读取。');
+            my $char = $1;
+            ++$depth if $char eq '[';
+            if ($char eq ']' && --$depth == 0) {
+                $line =~ /\G\s*(?:#.*)?\z/gcs or fail('数组结尾格式异常。');
+                last;
+            }
+        }
+        my $masked = substr($line, $start);
+        $masked =~ s/[^\r\n]/ /g;
+        substr($line, $start) = $masked;
+    }
+    fail('配置中的数组未闭合。') if $depth;
+    return join '', @lines;
 }
 sub field {
     my ($section, $key) = @_;
@@ -94,6 +124,70 @@ sub models {
     return %ids;
 }
 
+sub manual_model {
+    print "  $_[0]无法查询模型列表。\n";
+    print "  仅修改默认模型，保留当前服务商设置。请自行确认模型可用。\n";
+    my $id = ask('  输入完整模型名称（回车取消）：');
+    return unless length $id;
+    fail('手动模式不能查询列表，请输入完整模型名称。') if $id eq '?';
+    fail('模型名称 格式无效。') unless $id =~ /\A[!-~]{1,512}\z/;
+    return $id;
+}
+
+sub choose_model {
+    my ($top, $config, @headers) = @_;
+    return manual_model('未指定顶层 model_provider。')
+        unless $top =~ /^[ \t]*["']?model_provider["']?[ \t]*=/m;
+    my ($provider) = field($top, 'model_provider');
+    fail('仅支持 codex-setup 创建的自定义服务商配置。') unless $provider =~ /\A[A-Za-z0-9]{1,15}\z/;
+    my @sections;
+    for my $i (0 .. $#headers) {
+        my ($name, undef, $end) = @{$headers[$i]};
+        $name =~ s/^\s+|\s+$//g;
+        next unless $name eq "model_providers.$provider";
+        my $next = $i < $#headers ? $headers[$i+1][1] : length($config);
+        push @sections, substr($config, $end, $next-$end);
+    }
+    fail('未找到唯一的自定义服务商配置。') unless @sections == 1;
+    my ($base) = field($sections[0], 'base_url');
+    return manual_model('当前服务商未配置 experimental_bearer_token。')
+        unless $sections[0] =~ /^[ \t]*["']?experimental_bearer_token["']?[ \t]*=/m;
+    my ($key) = field($sections[0], 'experimental_bearer_token');
+    $base =~ s{/+$}{};
+    fail('服务商地址或密钥不符合预期格式。') unless
+        $base =~ m{\Ahttps?://[^/@?#\s\\]+(?:/[^?#\s\\]*)?\z} && $key =~ /\A[!-~]+\z/;
+
+    print "  当前服务商：$provider\n";
+    print "  正在获取服务商模型列表...\n";
+    my %ids = models($base, $key);
+    my @ids = sort keys %ids;
+    my @suggestions = @ids;
+    print "  可用模型（共 " . scalar(@ids) . " 个）：\n";
+    while (1) {
+        for my $i (0 .. $#suggestions) {
+            printf "  %d. %s\n", $i+1, $suggestions[$i];
+        }
+        print "  也可以输入模型名称搜索，输入 ? 查看全部。\n";
+        my $query = ask('  请输入模型序号（例如 1，直接回车取消）：');
+        return unless length $query;
+        return $query if exists $ids{$query};
+        if ($query =~ /\A[0-9]{1,8}\z/ && $query >= 1 && $query <= @suggestions) {
+            return $suggestions[$query-1];
+        }
+        if ($query eq '?') {
+            @suggestions = @ids;
+        } elsif (length($query) > 512) {
+            print "  输入过长，请重试。\n";
+            next;
+        } else {
+            print "  没有精确匹配，以下是相近的模型：\n";
+            my %score = map { $_ => [index(lc($_),lc($query)) >= 0 ? 0 : 1, distance($query,$_)] } @ids;
+            @suggestions = sort { $score{$a}[0] <=> $score{$b}[0] || $score{$a}[1] <=> $score{$b}[1] || $a cmp $b } @ids;
+            splice @suggestions, 8 if @suggestions > 8;
+        }
+    }
+}
+
 sub main {
     print "  Codex 模型切换工具\n  ==================\n";
     my $dir = $ENV{CODEX_HOME} || "$ENV{HOME}/.codex";
@@ -102,63 +196,16 @@ sub main {
     my $bytes = read_bytes($cfg);
     my $input = $bytes;
     my $original = decode('UTF-8', $input, FB_CROAK);
-    fail('配置包含跨行结构，为避免误改，已停止。') if
-        $original =~ /"""|'''/ || $original =~ /^[ \t]*[^#\s][^=\r\n]*=[ \t]*\[[^\]\r\n]*$/m;
+    fail('配置包含多行字符串，为避免误改，已停止。') if $original =~ /"""|'''/;
+    my $config = mask_arrays($original);
     my @headers;
-    while ($original =~ /^[ \t]*\[\[?([^\]\r\n]+)\]\]?[ \t]*(?:#[^\r\n]*)?(?=\r?$)/mg) {
+    while ($config =~ /^[ \t]*\[\[?([^\]\r\n]+)\]\]?[ \t]*(?:#[^\r\n]*)?(?=\r?$)/mg) {
         push @headers, [$1, $-[0], $+[0]];
     }
-    my $top = @headers ? substr($original, 0, $headers[0][1]) : $original;
+    my $top = @headers ? substr($config, 0, $headers[0][1]) : $config;
     my ($model, $start, $len) = field($top, 'model');
-    my ($provider) = field($top, 'model_provider');
-    fail('仅支持 codex-setup 创建的自定义服务商配置。') unless $provider =~ /\A[A-Za-z0-9]{1,15}\z/;
-    my @sections;
-    for my $i (0 .. $#headers) {
-        my ($name, undef, $end) = @{$headers[$i]};
-        $name =~ s/^\s+|\s+$//g;
-        next unless $name eq "model_providers.$provider";
-        my $next = $i < $#headers ? $headers[$i+1][1] : length($original);
-        push @sections, substr($original, $end, $next-$end);
-    }
-    fail('未找到唯一的自定义服务商配置。') unless @sections == 1;
-    my ($base) = field($sections[0], 'base_url');
-    my ($key) = field($sections[0], 'experimental_bearer_token');
-    $base =~ s{/+$}{};
-    fail('服务商地址或密钥不符合预期格式。') unless
-        $base =~ m{\Ahttps?://[^/@?#\s\\]+(?:/[^?#\s\\]*)?\z} && $key =~ /\A[!-~]+\z/;
-
-    print "  当前服务商：$provider\n  当前模型：$model\n";
-    print "  输入模型名称；输入 ? 查看全部；直接回车取消。\n";
-    my $query = ask('  模型：');
-    return unless length $query;
-    print "  正在获取服务商模型列表...\n";
-    my %ids = models($base, $key);
-    my @ids = sort keys %ids;
-    my $selected;
-    while (length $query) {
-        if (exists $ids{$query}) { $selected = $query; last; }
-        my @suggestions;
-        if ($query eq '?') {
-            @suggestions = @ids;
-        } elsif (length($query) > 512) {
-            print "  输入过长，请重试。\n";
-            $query = ask('  模型：');
-            next;
-        } else {
-            print "  没有精确匹配，以下是相近的模型：\n";
-            my %score = map { $_ => [index(lc($_),lc($query)) >= 0 ? 0 : 1, distance($query,$_)] } @ids;
-            @suggestions = sort { $score{$a}[0] <=> $score{$b}[0] || $score{$a}[1] <=> $score{$b}[1] || $a cmp $b } @ids;
-            splice @suggestions, 8 if @suggestions > 8;
-        }
-        for my $i (0 .. $#suggestions) {
-            printf "  %d. %s\n", $i+1, $suggestions[$i];
-        }
-        $query = ask('  输入序号或重新输入模型（? 查看全部，回车取消）：');
-        if (!exists $ids{$query} && $query =~ /\A[0-9]{1,8}\z/ && $query >= 1 && $query <= @suggestions) {
-            $selected = $suggestions[$query-1];
-            last;
-        }
-    }
+    print "  当前模型：$model\n";
+    my $selected = choose_model($top, $config, @headers);
     return unless defined $selected;
     if ($selected eq $model) { print "  已经是这个模型，无需修改。\n"; return; }
     print "  $model -> $selected\n";

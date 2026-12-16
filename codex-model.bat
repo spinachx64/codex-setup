@@ -78,9 +78,6 @@ if (-not [Uri]::TryCreate($base,[UriKind]::Absolute,[ref]$uri) -or $uri.Scheme -
 
 Write-Host ('  当前服务商：'+$provider)
 Write-Host ('  当前模型：'+$model.Value) -ForegroundColor Yellow
-Write-Host '  输入模型名称；输入 ? 查看全部；直接回车取消。'
-$query=(Read-Host '  模型').Trim()
-if (-not $query) { Finish 0 }
 Write-Host '  正在获取服务商模型列表...'
 try {
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -94,13 +91,19 @@ foreach ($entry in @($response.data)) {
 $ids=@($set | Sort-Object)
 if ($ids.Count -eq 0) { throw '接口未返回有效的 data[].id 模型列表。配置未修改。' }
 $selected=$null
+$suggestions=@($ids)
+Write-Host ('  可用模型（共 {0} 个）：' -f $ids.Count)
 while ($true) {
+  for ($n=0;$n -lt $suggestions.Count;$n++) { Write-Host ('  {0}. {1}' -f ($n+1),$suggestions[$n]) }
+  Write-Host '  也可以输入模型名称搜索，输入 ? 查看全部。'
+  $query=(Read-Host '  请输入模型序号（例如 1，直接回车取消）').Trim()
+  if (-not $query) { Finish 0 }
   if ($set.Contains($query)) { $selected=$query; break }
+  $number=0
+  if ([int]::TryParse($query,[ref]$number) -and $number -ge 1 -and $number -le $suggestions.Count) { $selected=$suggestions[$number-1]; break }
   if ($query -eq '?') { $suggestions=@($ids) }
   elseif ($query.Length -gt 512) {
     Write-Host '输入过长，请重试。'
-    $query=(Read-Host '  模型').Trim()
-    if (-not $query) { Finish 0 }
     continue
   } else {
     Write-Host '  没有精确匹配，以下是相近的模型：' -ForegroundColor Yellow
@@ -110,11 +113,6 @@ while ($true) {
       [pscustomobject]@{ Id=$id; Hit=$hit; Score=(Distance $query $id) }
     } | Sort-Object -Property @{Expression='Hit';Descending=$true},@{Expression='Score';Descending=$false},'Id' | Select-Object -First 8 -ExpandProperty Id)
   }
-  for ($n=0;$n -lt $suggestions.Count;$n++) { Write-Host ('  {0}. {1}' -f ($n+1),$suggestions[$n]) }
-  $query=(Read-Host '  输入序号或重新输入模型（? 查看全部，回车取消）').Trim()
-  if (-not $query) { Finish 0 }
-  $number=0
-  if (-not $set.Contains($query) -and [int]::TryParse($query,[ref]$number) -and $number -ge 1 -and $number -le $suggestions.Count) { $selected=$suggestions[$number-1]; break }
 }
 if ($selected -ceq $model.Value) { Write-Host '  已经是这个模型，无需修改。'; Finish 0 }
 Write-Host ('  '+$model.Value+'  ->  '+$selected) -ForegroundColor Cyan
