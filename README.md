@@ -1,6 +1,6 @@
-# Codex 一键配置工具
+# Codex 第三方模型一键配置工具
 
-面向小白用户的 Codex（ChatGPT / Codex App）配置小工具，支持 **Windows** 和 **macOS**，无需安装任何额外软件，双击即可使用。
+给 Codex（ChatGPT / Codex App）配置**第三方模型**的小工具，主要面向小白用户，支持 **Windows** 和 **macOS**，无需安装任何额外软件，双击即可使用。
 
 首次一键配置后，默认模型为 **`gpt-6.3-astra`**（如果你之前已经设置过其他模型，会保留原模型不变，之后也可以用模型工具随时切换）。
 
@@ -8,7 +8,7 @@
 
 | 功能 | Windows 点这个 | macOS 点这个 |
 | --- | --- | --- |
-| **一键配置**（写入第三方服务商） | `codex-setup.bat` | `codex-setup.command` |
+| **一键配置**（接入第三方模型） | `codex-setup.bat` | `codex-setup.command` |
 | **查看可用模型列表 / 切换模型** | `codex-model.bat` | `codex-model.command` |
 
 ---
@@ -21,7 +21,7 @@
 3. **不要只把单个文件拖出来运行**，请保持文件夹里的所有文件在一起。
 
 ### 2. 准备 3 项信息
-运行一键配置前，请先从你的模型服务商处准备好以下内容：
+运行一键配置前，请先从你的第三方模型服务商处准备好以下内容：
 
 - **服务商名称**：自己起一个好记的名字，只能包含英文字母和数字，最多 15 个字符（例如 `wahaha`；不能填 `openai`、`ollama` 或 `lmstudio`）。
 - **接口地址（`base_url`）**：服务商提供的网址，必须以 `http://` 或 `https://` 开头（例如 `https://api.example.com/v1`）。
